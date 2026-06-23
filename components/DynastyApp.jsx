@@ -11,6 +11,14 @@ const ELIG = { FR: 4, SO: 3, JR: 2, SR: 1 };
 const INTEREST = ["Low", "Med", "High"];
 const STATUSES = ["Target", "Committed", "Signed", "Cut"];
 
+function playerElig(p) {
+  return ELIG[p.cls] + (p.isRedshirting ? 1 : 0);
+}
+
+function displayClass(p) {
+  return (p.redshirt ? "RS " : "") + p.cls;
+}
+
 const C = {
   bg: "#0E1116",
   panel: "#161B22",
@@ -35,7 +43,7 @@ function uid() {
 }
 
 function projectedCount(pos, k, roster, recruits) {
-  const returning = roster.filter((p) => p.pos === pos && ELIG[p.cls] > k).length;
+  const returning = roster.filter((p) => p.pos === pos && playerElig(p) > k).length;
   const incoming = k >= 1 ? recruits.filter((r) => r.pos === pos && ON_ROSTER(r.status)).length : 0;
   return returning + incoming;
 }
@@ -53,6 +61,7 @@ export default function App({ userEmail }) {
   const [season, setSeason] = useState(2025);
   const [roster, setRoster] = useState([]);
   const [recruits, setRecruits] = useState([]);
+  const [honors, setHonors] = useState([]);
   const [budget, setBudget] = useState(50);
   const [tab, setTab] = useState("roster");
   const [loaded, setLoaded] = useState(false);
@@ -75,6 +84,7 @@ export default function App({ userEmail }) {
           setSeason(d.season ?? 2025);
           setRoster(d.roster ?? []);
           setRecruits(d.recruits ?? []);
+          setHonors(d.honors ?? []);
           setBudget(d.budget ?? 50);
         }
       } catch (e) {
@@ -93,13 +103,13 @@ export default function App({ userEmail }) {
   useEffect(() => {
     if (!hydrated.current) return;
     const t = setTimeout(() => {
-      store.save({ team, season, roster, recruits, budget }).catch(() => {});
+      store.save({ team, season, roster, recruits, honors, budget }).catch(() => {});
     }, 800);
     return () => clearTimeout(t);
-  }, [team, season, roster, recruits, budget]);
+  }, [team, season, roster, recruits, honors, budget]);
 
   function addPlayer(p) {
-    setRoster((r) => [...r, { id: uid(), ...p }]);
+    setRoster((r) => [...r, { id: uid(), redshirt: false, isRedshirting: false, ...p }]);
   }
   function removePlayer(id) {
     setRoster((r) => r.filter((p) => p.id !== id));
@@ -107,6 +117,38 @@ export default function App({ userEmail }) {
   function setPlayerClass(id, cls) {
     setRoster((r) => r.map((p) => (p.id === id ? { ...p, cls } : p)));
   }
+  function toggleRedshirt(id) {
+    setRoster((r) =>
+      r.map((p) => {
+        if (p.id !== id) return p;
+        if (p.redshirt) return p;
+        return { ...p, isRedshirting: !p.isRedshirting };
+      })
+    );
+  }
+  function addToHonors(player, stats, notes) {
+    setHonors((h) => [
+      ...h,
+      {
+        id: uid(),
+        name: player.name,
+        pos: player.pos,
+        ovr: player.ovr,
+        seasons: `${season - ELIG[player.cls]}–${season}`,
+        redshirt: player.redshirt,
+        stats: stats || "",
+        notes: notes || "",
+        inductedSeason: season,
+      },
+    ]);
+  }
+  function removeHonor(id) {
+    setHonors((h) => h.filter((p) => p.id !== id));
+  }
+  function updateHonor(id, field, value) {
+    setHonors((h) => h.map((p) => (p.id === id ? { ...p, [field]: value } : p)));
+  }
+
   function addRecruit(rc) {
     setRecruits((r) => [...r, { id: uid(), ...rc }]);
   }
@@ -120,10 +162,15 @@ export default function App({ userEmail }) {
   function advanceSeason() {
     const incoming = recruits
       .filter((r) => ON_ROSTER(r.status))
-      .map((r) => ({ id: uid(), name: r.name, pos: r.pos, cls: "FR", ovr: null }));
+      .map((r) => ({ id: uid(), name: r.name, pos: r.pos, cls: "FR", ovr: null, redshirt: false, isRedshirting: false }));
     const survivors = roster
-      .filter((p) => p.cls !== "SR")
-      .map((p) => ({ ...p, cls: p.cls === "JR" ? "SR" : p.cls === "SO" ? "JR" : "SO" }));
+      .filter((p) => p.isRedshirting || p.cls !== "SR")
+      .map((p) => {
+        if (p.isRedshirting) {
+          return { ...p, redshirt: true, isRedshirting: false };
+        }
+        return { ...p, cls: p.cls === "JR" ? "SR" : p.cls === "SO" ? "JR" : "SO" };
+      });
     setRoster([...survivors, ...incoming]);
     setRecruits([]);
     setSeason((s) => s + 1);
@@ -163,7 +210,9 @@ export default function App({ userEmail }) {
 
         <div style={{ display: "flex", gap: 8, margin: "20px 0 24px" }}>
           <Tab label="Roster & Needs" active={tab === "roster"} onClick={() => setTab("roster")} />
+          <Tab label="Depth Chart" active={tab === "depth"} onClick={() => setTab("depth")} />
           <Tab label="Recruiting Board" active={tab === "recruiting"} onClick={() => setTab("recruiting")} />
+          <Tab label="Ring of Honor" active={tab === "honors"} onClick={() => setTab("honors")} />
         </div>
 
         {tab === "roster" ? (
@@ -173,6 +222,19 @@ export default function App({ userEmail }) {
             addPlayer={addPlayer}
             removePlayer={removePlayer}
             setPlayerClass={setPlayerClass}
+            toggleRedshirt={toggleRedshirt}
+            onHonor={addToHonors}
+          />
+        ) : tab === "depth" ? (
+          <DepthChartTab roster={roster} recruits={recruits} />
+        ) : tab === "honors" ? (
+          <HonorsTab
+            honors={honors}
+            roster={roster}
+            season={season}
+            onAdd={addToHonors}
+            onRemove={removeHonor}
+            onUpdate={updateHonor}
           />
         ) : (
           <RecruitingTab
@@ -342,17 +404,19 @@ const inputStyle = {
   fontFamily: "Inter, sans-serif",
 };
 
-function RosterTab({ roster, recruits, addPlayer, removePlayer, setPlayerClass }) {
+function RosterTab({ roster, recruits, addPlayer, removePlayer, setPlayerClass, toggleRedshirt, onHonor }) {
   const [name, setName] = useState("");
   const [pos, setPos] = useState("QB");
   const [cls, setCls] = useState("FR");
   const [ovr, setOvr] = useState("");
+  const [rs, setRs] = useState(false);
 
   function submit() {
     if (!name.trim()) return;
-    addPlayer({ name: name.trim(), pos, cls, ovr: ovr ? Number(ovr) : null });
+    addPlayer({ name: name.trim(), pos, cls, ovr: ovr ? Number(ovr) : null, isRedshirting: rs });
     setName("");
     setOvr("");
+    setRs(false);
   }
 
   return (
@@ -383,6 +447,24 @@ function RosterTab({ roster, recruits, addPlayer, removePlayer, setPlayerClass }
             onKeyDown={(e) => e.key === "Enter" && submit()}
             style={{ ...inputStyle, width: 72 }}
           />
+          <button
+            onClick={() => setRs(!rs)}
+            className="cfb-btn osw"
+            title="Redshirting this season"
+            style={{
+              background: rs ? C.red + "22" : "transparent",
+              border: `1px solid ${rs ? C.red : C.border}`,
+              color: rs ? C.red : C.faint,
+              padding: "7px 10px",
+              borderRadius: 6,
+              fontSize: 11,
+              fontWeight: 600,
+              letterSpacing: 1,
+              cursor: "pointer",
+            }}
+          >
+            RS
+          </button>
           <button className="cfb-btn" onClick={submit} style={addBtnStyle}>
             Add
           </button>
@@ -402,7 +484,7 @@ function RosterTab({ roster, recruits, addPlayer, removePlayer, setPlayerClass }
       ) : (
         <div style={{ display: "grid", gap: 14 }}>
           {POSITIONS.filter((p) => roster.some((r) => r.pos === p)).map((p) => (
-            <PosGroup key={p} pos={p} players={roster.filter((r) => r.pos === p)} onClass={setPlayerClass} onRemove={removePlayer} />
+            <PosGroup key={p} pos={p} players={roster.filter((r) => r.pos === p)} onClass={setPlayerClass} onRemove={removePlayer} onToggleRedshirt={toggleRedshirt} onHonor={onHonor} />
           ))}
         </div>
       )}
@@ -464,7 +546,7 @@ function NeedCard({ pos, roster, recruits }) {
   );
 }
 
-function PosGroup({ pos, players, onClass, onRemove }) {
+function PosGroup({ pos, players, onClass, onRemove, onToggleRedshirt, onHonor }) {
   const sorted = [...players].sort((a, b) => (b.ovr || 0) - (a.ovr || 0));
   return (
     <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
@@ -478,11 +560,40 @@ function PosGroup({ pos, players, onClass, onRemove }) {
       </div>
       <div>
         {sorted.map((p) => (
-          <div key={p.id} className="cfb-row" style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 12px", borderBottom: `1px solid ${C.borderSoft}` }}>
-            <span style={{ flex: 1, fontSize: 14 }}>{p.name}</span>
+          <div key={p.id} className="cfb-row" style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 12px", borderBottom: `1px solid ${C.borderSoft}`, opacity: p.isRedshirting ? 0.7 : 1 }}>
+            <span style={{ flex: 1, fontSize: 14 }}>
+              {p.name}
+              {p.isRedshirting && (
+                <span className="osw" style={{ fontSize: 9, color: C.red, background: C.red + "18", padding: "1px 5px", borderRadius: 3, marginLeft: 8, letterSpacing: 0.5 }}>
+                  REDSHIRTING
+                </span>
+              )}
+            </span>
             <span className="osw" style={{ width: 42, textAlign: "center", fontSize: 15, color: p.ovr ? C.text : C.faint }}>
               {p.ovr || "—"}
             </span>
+            <span className="osw" style={{ width: 48, textAlign: "center", fontSize: 12, color: C.muted }}>
+              {displayClass(p)}
+            </span>
+            <button
+              onClick={() => onToggleRedshirt(p.id)}
+              className="cfb-btn osw"
+              title={p.redshirt ? "Already used redshirt" : p.isRedshirting ? "Cancel redshirt" : "Redshirt this season"}
+              style={{
+                background: p.isRedshirting ? C.red + "22" : "transparent",
+                border: `1px solid ${p.isRedshirting ? C.red : p.redshirt ? C.faint + "44" : C.border}`,
+                color: p.isRedshirting ? C.red : p.redshirt ? C.faint : C.muted,
+                padding: "3px 7px",
+                borderRadius: 4,
+                fontSize: 10,
+                fontWeight: 600,
+                letterSpacing: 0.5,
+                cursor: p.redshirt ? "not-allowed" : "pointer",
+                opacity: p.redshirt ? 0.4 : 1,
+              }}
+            >
+              RS
+            </button>
             <select
               value={p.cls}
               onChange={(e) => onClass(p.id, e.target.value)}
@@ -492,6 +603,20 @@ function PosGroup({ pos, players, onClass, onRemove }) {
                 <option key={c}>{c}</option>
               ))}
             </select>
+            <button
+              onClick={() => { if (window.confirm(`Add ${p.name} to Ring of Honor?`)) onHonor(p); }}
+              className="cfb-btn"
+              title="Add to Ring of Honor"
+              style={{
+                ...delBtnStyle,
+                color: C.gold,
+                borderColor: C.gold + "44",
+                fontSize: 11,
+              }}
+              aria-label="Add to Ring of Honor"
+            >
+              ★
+            </button>
             <button onClick={() => onRemove(p.id)} className="cfb-btn" style={delBtnStyle} aria-label="Remove player">
               ✕
             </button>
@@ -666,6 +791,445 @@ function RecruitingTab({ roster, recruits, addRecruit, removeRecruit, setRecruit
         position drops below target in any of the next three seasons (committed and signed recruits are already counted). Everything else is depth.
         Commit hard to high-interest recruits who fill needs, cut low-interest prospects who only add depth, monitor the rest.
       </div>
+    </div>
+  );
+}
+
+function HonorsTab({ honors, roster, season, onAdd, onRemove, onUpdate }) {
+  const [selPlayer, setSelPlayer] = useState("");
+  const [stats, setStats] = useState("");
+  const [notes, setNotes] = useState("");
+
+  function submit() {
+    const player = roster.find((p) => p.id === selPlayer);
+    if (!player) return;
+    onAdd(player, stats, notes);
+    setSelPlayer("");
+    setStats("");
+    setNotes("");
+  }
+
+  return (
+    <div>
+      <Panel title="Induct to Ring of Honor">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <select
+            value={selPlayer}
+            onChange={(e) => setSelPlayer(e.target.value)}
+            style={{ ...inputStyle, flex: "1 1 180px" }}
+          >
+            <option value="">Select player...</option>
+            {roster.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} — {p.pos} {displayClass(p)} {p.ovr ? `(${p.ovr})` : ""}
+              </option>
+            ))}
+          </select>
+          <input
+            placeholder="Stats (e.g. 3200 yds, 28 TD)"
+            value={stats}
+            onChange={(e) => setStats(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && submit()}
+            style={{ ...inputStyle, flex: "1 1 200px" }}
+          />
+          <input
+            placeholder="Achievements / Notes"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && submit()}
+            style={{ ...inputStyle, flex: "1 1 200px" }}
+          />
+          <button className="cfb-btn" onClick={submit} style={addBtnStyle}>
+            Induct
+          </button>
+        </div>
+      </Panel>
+
+      <SectionLabel>Ring of Honor ({honors.length})</SectionLabel>
+      {honors.length === 0 ? (
+        <Empty text="No legends yet. Induct standout players above or tap the ★ on any player in the Roster tab." />
+      ) : (
+        <div style={{ display: "grid", gap: 12 }}>
+          {honors.map((h) => (
+            <div
+              key={h.id}
+              style={{
+                background: C.panel,
+                border: `1px solid ${C.gold}33`,
+                borderLeft: `3px solid ${C.gold}`,
+                borderRadius: 8,
+                padding: "14px 16px",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 }}>
+                <div>
+                  <span className="osw" style={{ fontSize: 20, fontWeight: 700, color: C.text, letterSpacing: 0.5 }}>
+                    {h.name}
+                  </span>
+                  <div style={{ display: "flex", gap: 8, marginTop: 4, alignItems: "center" }}>
+                    <span className="osw" style={{ fontSize: 12, color: C.gold, letterSpacing: 1 }}>{h.pos}</span>
+                    {h.ovr && <span className="osw" style={{ fontSize: 12, color: C.muted }}>{h.ovr} OVR</span>}
+                    <span style={{ fontSize: 11, color: C.faint }}>{h.seasons}</span>
+                    {h.redshirt && <span style={{ fontSize: 9, color: C.faint, border: `1px solid ${C.faint}44`, padding: "1px 4px", borderRadius: 3 }}>RS</span>}
+                  </div>
+                </div>
+                <button onClick={() => onRemove(h.id)} className="cfb-btn" style={delBtnStyle} aria-label="Remove from honors">
+                  ✕
+                </button>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div>
+                  <div style={{ fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3 }}>Stats</div>
+                  <input
+                    value={h.stats}
+                    onChange={(e) => onUpdate(h.id, "stats", e.target.value)}
+                    placeholder="e.g. 3200 yds, 28 TD, 65% comp"
+                    style={{ ...inputStyle, width: "100%", fontSize: 13, padding: "6px 10px" }}
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3 }}>Achievements & Notes</div>
+                  <textarea
+                    value={h.notes}
+                    onChange={(e) => onUpdate(h.id, "notes", e.target.value)}
+                    placeholder="All-American, Heisman finalist, bowl MVP..."
+                    rows={2}
+                    style={{
+                      ...inputStyle,
+                      width: "100%",
+                      fontSize: 13,
+                      padding: "6px 10px",
+                      resize: "vertical",
+                      fontFamily: "Inter, sans-serif",
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DepthChartTab({ roster, recruits }) {
+  const byPos = {};
+  POSITIONS.forEach((p) => {
+    byPos[p] = [...roster.filter((r) => r.pos === p)].sort((a, b) => (b.ovr || 0) - (a.ovr || 0));
+  });
+
+  return (
+    <div>
+      <SectionLabel>Formation View</SectionLabel>
+      <FormationDiagram byPos={byPos} />
+      <SectionLabel>Weakness Analysis</SectionLabel>
+      <WeaknessAnalysis roster={roster} recruits={recruits} />
+      <SectionLabel>Full Depth Chart</SectionLabel>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 10 }}>
+        {POSITIONS.map((p) => (
+          <DepthCard key={p} pos={p} players={byPos[p]} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const fieldBg = {
+  background: `linear-gradient(180deg, #142814 0%, #1a321a 30%, #1a321a 70%, #142814 100%)`,
+  borderRadius: 10,
+  padding: "24px 16px",
+  border: `1px solid #2a4a2a`,
+  position: "relative",
+  overflow: "hidden",
+};
+
+function FormationDiagram({ byPos }) {
+  const yardLines = [20, 35, 50, 65, 80];
+  return (
+    <div style={fieldBg}>
+      {yardLines.map((pct) => (
+        <div key={pct} style={{ position: "absolute", top: `${pct}%`, left: 0, right: 0, borderTop: "1px solid #ffffff08" }} />
+      ))}
+
+      <div style={{ textAlign: "center", marginBottom: 16 }}>
+        <span className="osw" style={{ color: "#ffffff55", fontSize: 11, letterSpacing: 3, textTransform: "uppercase" }}>Offense</span>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "space-between", padding: "0 12px", marginBottom: 12 }}>
+        <PosSlot label="WR" player={byPos.WR?.[0]} />
+        <PosSlot label="WR" player={byPos.WR?.[1]} />
+        <PosSlot label="TE" player={byPos.TE?.[0]} />
+        <PosSlot label="WR" player={byPos.WR?.[2]} />
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", gap: 4, marginBottom: 12 }}>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <PosSlot key={i} label={i === 2 ? "C" : "OL"} player={byPos.OL?.[i]} compact />
+        ))}
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
+        <PosSlot label="QB" player={byPos.QB?.[0]} highlight />
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", gap: 16, marginBottom: 20 }}>
+        <PosSlot label="RB" player={byPos.RB?.[0]} />
+        {byPos.RB?.[1] && <PosSlot label="RB" player={byPos.RB?.[1]} />}
+      </div>
+
+      <div style={{ borderTop: "2px dashed #ffffff12", margin: "4px 0 20px" }} />
+
+      <div style={{ textAlign: "center", marginBottom: 16 }}>
+        <span className="osw" style={{ color: "#ffffff55", fontSize: 11, letterSpacing: 3, textTransform: "uppercase" }}>Defense</span>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", gap: 8, marginBottom: 12 }}>
+        {[0, 1, 2, 3].map((i) => (
+          <PosSlot key={i} label="DL" player={byPos.DL?.[i]} />
+        ))}
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", gap: 20, marginBottom: 12 }}>
+        {[0, 1, 2].map((i) => (
+          <PosSlot key={i} label="LB" player={byPos.LB?.[i]} />
+        ))}
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "space-between", padding: "0 24px", marginBottom: 20 }}>
+        <PosSlot label="CB" player={byPos.CB?.[0]} />
+        <PosSlot label="S" player={byPos.S?.[0]} />
+        <PosSlot label="S" player={byPos.S?.[1]} />
+        <PosSlot label="CB" player={byPos.CB?.[1]} />
+      </div>
+
+      <div style={{ borderTop: "2px dashed #ffffff12", margin: "4px 0 20px" }} />
+
+      <div style={{ textAlign: "center", marginBottom: 12 }}>
+        <span className="osw" style={{ color: "#ffffff55", fontSize: 11, letterSpacing: 3, textTransform: "uppercase" }}>Special Teams</span>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", gap: 24 }}>
+        <PosSlot label="K" player={byPos.K?.[0]} />
+        <PosSlot label="P" player={byPos.P?.[0]} />
+      </div>
+    </div>
+  );
+}
+
+function PosSlot({ label, player, compact, highlight }) {
+  const ovrColor = !player?.ovr ? C.faint : player.ovr >= 85 ? C.green : player.ovr >= 70 ? C.gold : C.red;
+  const shortName = player ? (player.name.length > 10 ? player.name.split(" ").pop() : player.name) : null;
+  return (
+    <div
+      style={{
+        background: highlight ? "#00000066" : "#00000044",
+        border: `1px solid ${player ? "#ffffff18" : "#ffffff0a"}`,
+        borderRadius: 6,
+        padding: compact ? "4px 6px" : "5px 10px",
+        minWidth: compact ? 54 : 68,
+        textAlign: "center",
+      }}
+    >
+      <div className="osw" style={{ fontSize: 9, color: "#ffffff44", letterSpacing: 1 }}>{label}</div>
+      {player ? (
+        <div style={{ fontSize: compact ? 10 : 11, color: "#ffffffcc", marginTop: 1, whiteSpace: "nowrap" }}>
+          {shortName}
+          {player.ovr && <span style={{ color: ovrColor, marginLeft: 3, fontSize: 10, fontWeight: 600 }}>{player.ovr}</span>}
+        </div>
+      ) : (
+        <div style={{ fontSize: 10, color: "#ffffff22", marginTop: 1 }}>--</div>
+      )}
+    </div>
+  );
+}
+
+function DepthCard({ pos, players }) {
+  return (
+    <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 12px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+        <span className="osw" style={{ fontSize: 18, fontWeight: 600, color: C.gold }}>{pos}</span>
+        <span style={{ fontSize: 10, color: C.muted }}>{players.length} / {TARGETS[pos]}</span>
+      </div>
+      {players.length === 0 ? (
+        <div style={{ fontSize: 11, color: C.faint, fontStyle: "italic" }}>No players</div>
+      ) : (
+        players.map((p, i) => (
+          <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 0", borderTop: i > 0 ? `1px solid ${C.borderSoft}` : "none" }}>
+            <span className="osw" style={{ fontSize: 10, color: i === 0 ? C.gold : C.faint, width: 16 }}>{i + 1}.</span>
+            <span style={{ flex: 1, fontSize: i === 0 ? 13 : 12, fontWeight: i === 0 ? 600 : 400, color: i === 0 ? C.text : C.muted }}>
+              {p.name}
+            </span>
+            <span className="osw" style={{ fontSize: 12, color: p.ovr ? (p.ovr >= 85 ? C.green : p.ovr >= 70 ? C.text : C.red) : C.faint }}>
+              {p.ovr || "—"}
+            </span>
+            <span style={{ fontSize: 10, color: C.faint, width: 32, textAlign: "right" }}>{displayClass(p)}</span>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+function WeaknessAnalysis({ roster, recruits }) {
+  if (roster.length === 0) {
+    return <Empty text="Add players to your roster to see weakness analysis." />;
+  }
+
+  const analysis = POSITIONS.map((pos) => {
+    const players = roster.filter((p) => p.pos === pos);
+    const rated = players.filter((p) => p.ovr);
+    const avgOvr = rated.length ? Math.round(rated.reduce((s, p) => s + p.ovr, 0) / rated.length) : null;
+    const topOvr = rated.length ? Math.max(...rated.map((p) => p.ovr)) : null;
+    const depth = players.length;
+    const target = TARGETS[pos];
+    const depthPct = target > 0 ? Math.min(1, depth / target) : 1;
+    const seniors = players.filter((p) => p.cls === "SR" && !p.isRedshirting).length;
+    const seniorPct = players.length ? seniors / players.length : 0;
+    const redshirting = players.filter((p) => p.isRedshirting).length;
+    const need = positionNeed(pos, roster, recruits);
+
+    let score = 50;
+    if (avgOvr) score += (avgOvr - 75) * 1.2;
+    score += depthPct * 25;
+    score -= seniorPct * 15;
+    if (need > 0) score -= need * 5;
+    score = Math.max(0, Math.min(100, score));
+
+    const letter =
+      score >= 90 ? "A+" : score >= 85 ? "A" : score >= 80 ? "A-" :
+      score >= 75 ? "B+" : score >= 70 ? "B" : score >= 65 ? "B-" :
+      score >= 58 ? "C+" : score >= 50 ? "C" : score >= 42 ? "C-" :
+      score >= 35 ? "D+" : score >= 28 ? "D" : "F";
+
+    const gradeColor =
+      score >= 75 ? C.green : score >= 55 ? C.gold : C.red;
+
+    return { pos, players, avgOvr, topOvr, depth, target, depthPct, seniors, seniorPct, redshirting, need, score, letter, gradeColor };
+  });
+
+  const weaknesses = [];
+  analysis.forEach((a) => {
+    if (a.depth > 0 && a.depthPct < 0.65) {
+      weaknesses.push({ pos: a.pos, severity: "high", msg: `Only ${a.depth}/${a.target} scholarships filled` });
+    }
+    if (a.seniorPct >= 0.5 && a.depth >= 3) {
+      weaknesses.push({ pos: a.pos, severity: "high", msg: `${a.seniors}/${a.depth} players are seniors — rebuild coming` });
+    }
+    if (a.avgOvr && a.avgOvr < 70) {
+      weaknesses.push({ pos: a.pos, severity: "med", msg: `Low average talent (${a.avgOvr} OVR)` });
+    }
+    if (a.need >= 3) {
+      weaknesses.push({ pos: a.pos, severity: "high", msg: `${a.need} scholarship gaps in the next 3 seasons` });
+    } else if (a.need > 0 && !weaknesses.some((w) => w.pos === a.pos)) {
+      weaknesses.push({ pos: a.pos, severity: "low", msg: `Needs ${a.need} more recruit${a.need > 1 ? "s" : ""}` });
+    }
+    if (a.depth === 0) {
+      weaknesses.push({ pos: a.pos, severity: "high", msg: `No players at position` });
+    }
+  });
+
+  weaknesses.sort((a, b) => {
+    const sev = { high: 0, med: 1, low: 2 };
+    return sev[a.severity] - sev[b.severity];
+  });
+
+  const classDist = { FR: 0, SO: 0, JR: 0, SR: 0 };
+  roster.forEach((p) => (classDist[p.cls] = (classDist[p.cls] || 0) + 1));
+  const totalPlayers = roster.length;
+  const rsCount = roster.filter((p) => p.isRedshirting).length;
+
+  const overallAvg = (() => {
+    const rated = roster.filter((p) => p.ovr);
+    return rated.length ? Math.round(rated.reduce((s, p) => s + p.ovr, 0) / rated.length) : null;
+  })();
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 10 }}>
+        <MetricCard label="Overall Avg OVR" value={overallAvg || "—"} color={overallAvg ? (overallAvg >= 80 ? C.green : overallAvg >= 70 ? C.gold : C.red) : C.faint} />
+        <MetricCard label="Total Scholarships" value={totalPlayers} color={C.text} />
+        <MetricCard label="Redshirting" value={rsCount} color={rsCount > 0 ? C.red : C.faint} />
+        <MetricCard label="Graduating (SR)" value={classDist.SR} color={classDist.SR > totalPlayers * 0.3 ? C.red : C.text} />
+      </div>
+
+      {weaknesses.length > 0 && (
+        <div style={{ background: C.panel, border: `1px solid ${C.red}33`, borderRadius: 8, padding: 14 }}>
+          <div className="osw" style={{ fontSize: 11, color: C.red, letterSpacing: 2, textTransform: "uppercase", marginBottom: 10 }}>
+            Weaknesses & Risks
+          </div>
+          {weaknesses.map((w, i) => {
+            const sevColor = w.severity === "high" ? C.red : w.severity === "med" ? C.gold : C.muted;
+            return (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 5, fontSize: 13 }}>
+                <span style={{ width: 6, height: 6, borderRadius: 3, background: sevColor, flexShrink: 0 }} />
+                <span className="osw" style={{ color: C.gold, minWidth: 28 }}>{w.pos}</span>
+                <span style={{ color: C.muted }}>{w.msg}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {weaknesses.length === 0 && (
+        <div style={{ background: C.panel, border: `1px solid ${C.green}33`, borderRadius: 8, padding: 14, textAlign: "center" }}>
+          <span className="osw" style={{ color: C.green, fontSize: 13, letterSpacing: 1 }}>NO CRITICAL WEAKNESSES</span>
+          <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>Roster is well-balanced across all positions.</div>
+        </div>
+      )}
+
+      <div className="osw" style={{ fontSize: 11, color: C.gold, letterSpacing: 2, textTransform: "uppercase", marginTop: 6 }}>
+        Position Grades
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 8 }}>
+        {analysis.map((a) => (
+          <div key={a.pos} style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 6, padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div>
+              <span className="osw" style={{ fontSize: 15, fontWeight: 600, color: C.text }}>{a.pos}</span>
+              <div style={{ fontSize: 10, color: C.muted }}>{a.depth}/{a.target} · {a.avgOvr ? `${a.avgOvr} avg` : "unrated"}</div>
+            </div>
+            <span className="osw" style={{ fontSize: 20, fontWeight: 700, color: a.gradeColor }}>{a.letter}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="osw" style={{ fontSize: 11, color: C.gold, letterSpacing: 2, textTransform: "uppercase", marginTop: 6 }}>
+        Class Distribution
+      </div>
+      <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 8, padding: 14 }}>
+        <div style={{ display: "flex", gap: 4, height: 28, borderRadius: 4, overflow: "hidden", marginBottom: 10 }}>
+          {CLASSES.map((cls) => {
+            const pct = totalPlayers ? (classDist[cls] / totalPlayers) * 100 : 25;
+            const colors = { FR: "#4A9EFF", SO: C.green, JR: C.gold, SR: C.red };
+            return pct > 0 ? (
+              <div key={cls} style={{ width: `${pct}%`, background: colors[cls] + "44", display: "flex", alignItems: "center", justifyContent: "center", transition: "width .3s" }}>
+                <span className="osw" style={{ fontSize: 10, color: colors[cls], letterSpacing: 0.5 }}>{cls}</span>
+              </div>
+            ) : null;
+          })}
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-around" }}>
+          {CLASSES.map((cls) => {
+            const colors = { FR: "#4A9EFF", SO: C.green, JR: C.gold, SR: C.red };
+            return (
+              <div key={cls} style={{ textAlign: "center" }}>
+                <div className="osw" style={{ fontSize: 22, fontWeight: 600, color: colors[cls] }}>{classDist[cls]}</div>
+                <div style={{ fontSize: 10, color: C.muted, letterSpacing: 0.5 }}>{cls}</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MetricCard({ label, value, color }) {
+  return (
+    <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 12px", textAlign: "center" }}>
+      <div className="osw" style={{ fontSize: 26, fontWeight: 600, color, lineHeight: 1 }}>{value}</div>
+      <div style={{ fontSize: 10, color: C.muted, marginTop: 4, letterSpacing: 0.5, textTransform: "uppercase" }}>{label}</div>
     </div>
   );
 }
