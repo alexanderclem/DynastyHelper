@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(npm run *)",
+      "Bash(npx next *)",
+      "Bash(npm -v)",
+      "Bash(node /Users/alexanderclem/Downloads/cfb-dynasty/node_modules/next/dist/bin/next dev)"
+    ]
+  }
+}
