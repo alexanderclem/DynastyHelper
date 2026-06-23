@@ -27,10 +27,13 @@ export default function Login() {
     const supabase = createClient();
     const { error } = await supabase.auth.signInWithOtp({
       email: email.trim(),
-      options: { emailRedirectTo: `${location.origin}/auth/callback` },
+      options: {
+        emailRedirectTo: `${location.origin}/auth/callback`,
+        shouldCreateUser: true,
+      },
     });
     setBusy(false);
-    if (error) setErr(error.message);
+    if (error) setErr(error.message || JSON.stringify(error));
     else setSent(true);
   }
 
